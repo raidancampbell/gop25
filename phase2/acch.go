@@ -16,7 +16,7 @@ const (
 type acchSpec struct {
 	ranges          [][2]int // [start, count] dibit ranges within the 180-dibit burst
 	rsStart         int      // first hexbit index j in the length-63 HB vector
-	dataBits        int      // bit length after RS decode (before CRC strip)
+	dataBits        int      // MAC PDU bits (FACCH/SACCH: the CRC-12 follows; LCCH: CRC-16 included)
 	puncturedParity int      // # of punctured-parity codeword positions (erasures)
 	crc16           bool     // true for LCCH (CRC-16/CCITT); false for CRC-12
 	olen            int      // packed output byte count
@@ -134,9 +134,19 @@ func decodeACCHBytes(dibits []p25.Dibit, typ ACCHType) ([]byte, bool) {
 
 	// 4. Hexbits back to bits (dataBits of them, starting at rsStart).
 	//    op25 p25p2_tdma.cc:494-503.
-	out := make([]uint8, spec.dataBits)
+	//
+	//    FACCH/SACCH carry their CRC-12 AFTER the 144/168-bit MAC PDU: the
+	//    RS(45,26)/RS(52,30) data part is 26/30 hexbits = 156/180 bits. Convert
+	//    the trailing 12 CRC bits too, so crc12OK checks the CRC over the whole
+	//    PDU, as op25 does (nbits = len + 12; crc12_ok(bits, len)). LCCH's
+	//    CRC-16 is inside its 180-bit body.
+	nbits := spec.dataBits
+	if !spec.crc16 {
+		nbits += 12
+	}
+	out := make([]uint8, nbits)
 	j = spec.rsStart
-	for i := 0; i+6 <= spec.dataBits; i += 6 {
+	for i := 0; i+6 <= nbits; i += 6 {
 		h := hb[j]
 		out[i] = (h >> 5) & 1
 		out[i+1] = (h >> 4) & 1
@@ -162,7 +172,7 @@ func decodeACCHBytes(dibits []p25.Dibit, typ ACCHType) ([]byte, bool) {
 	//    pad with zero beyond dataBits (matches op25, which reads past the 180-bit
 	//    body into a zeroed buffer tail). op25:506-510.
 	packed := make([]uint8, spec.olen*8)
-	copy(packed, out)
+	copy(packed, out[:spec.dataBits])
 	pdu := make([]byte, spec.olen)
 	for i := 0; i < spec.olen; i++ {
 		var b byte
