@@ -103,10 +103,7 @@ func TestTDMAProcessor_VoiceErrorsCountedOnce(t *testing.T) {
 
 // build2VBurstWithFACCH constructs a descrambled 2V burst whose FACCH region
 // encodes a MAC_ACTIVE (opcode 4) sub-op 0x01 Group Voice Channel User PDU with
-// the given talkgroup and source. We use sub-op 0x01 because its ga (buf[3:5])
-// and sa (buf[5:8]) fields sit clear of the FACCH 12-bit CRC region (the
-// trailing 12 bits of the 144-bit PDU), so the decoded tg/src are the literals
-// we wrote, not CRC-stamped values. DecodeACCH(_, true) only reads the FACCH
+// the given talkgroup and source. DecodeACCH(_, true) only reads the FACCH
 // dibit ranges, so the voice codewords (left zero here) do not affect it; the
 // resulting PCM is silence/garbage, which is fine — the test asserts identity.
 func build2VBurstWithFACCH(t *testing.T, tg uint16, src uint32) Burst {
@@ -859,7 +856,8 @@ func TestProcessBurst_ControlSACCH_EmitsIdentity(t *testing.T) {
 	}
 }
 
-// buildMACActiveGroupVoiceBody builds a 168-bit SACCH body with CRC-12,
+// buildMACActiveGroupVoiceBody builds a 168-bit SACCH MAC PDU body (the CRC-12
+// is appended by synthACCHBurst),
 // carrying a MAC_ACTIVE (opcode 4<<5) + 0x01 Group Voice Channel User sub-message.
 func buildMACActiveGroupVoiceBody(t *testing.T, tg uint16, src uint32) []uint8 {
 	t.Helper()

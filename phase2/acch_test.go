@@ -19,10 +19,8 @@ func TestDecodeACCHBytes_RoundTrip(t *testing.T) {
 		{"FACCH", ACCHFacch, 18},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A MAC_PTT-shaped PDU: opcode 1 in the top 3 bits of byte 0.
-			// The trailing 12 bits of the olen-byte PDU are the CRC-12 over
-			// the leading bits (the PDU body is not byte-aligned: dataBits-12
-			// is 156/132, not a byte multiple), so build a CRC-valid PDU.
+			// A MAC_PTT-shaped PDU: opcode 1 in the top 3 bits of byte 0. The
+			// encoder appends the CRC-12 after it, as on air.
 			want := macPDUForTest(tc.typ, func(b []byte) {
 				b[0] = 1 << 5
 				for i := 1; i < len(b); i++ {
@@ -52,9 +50,7 @@ func TestDecodeACCHBytes_RoundTrip(t *testing.T) {
 func acchEncodeForTest(byteBuf []byte, typ ACCHType) [BurstDibits]p25.Dibit {
 	spec := acchSpecFor(typ)
 
-	// olen bytes -> dataBits MSB-first. byteBuf already carries a valid
-	// trailing CRC-12 (see macPDUForTest); the PDU body is not byte-aligned,
-	// so we pack all dataBits verbatim rather than re-deriving the CRC.
+	// olen bytes -> dataBits MSB-first; synthACCHBurst appends the CRC-12.
 	data := make([]uint8, 0, spec.dataBits)
 	for i := 0; i < spec.dataBits/8; i++ {
 		for k := 0; k < 8; k++ {
@@ -79,12 +75,7 @@ func acchEncodeForTest(byteBuf []byte, typ ACCHType) [BurstDibits]p25.Dibit {
 }
 
 func TestDecodeACCH_MacPTT(t *testing.T) {
-	// Build a MAC_PTT PDU (opcode 1) per op25 layout on a SACCH instead
-	// of FACCH. SACCH's 168-bit PDU places the trailing 12-bit CRC at bits 156..167
-	// (bytes 19-20), clear of the grpaddr at buf[16..17] (bits 128..143). This
-	// allows asserting the literal talkgroup 1234 rather than the CRC-stamped value
-	// (on FACCH the CRC straddles byte 16's low nibble and byte 17, making the
-	// grpaddr assertion self-fulfilling against the CRC).
+	// Build a MAC_PTT PDU (opcode 1) per op25 layout on a SACCH.
 	b := macPDUForTest(ACCHSacch, func(b []byte) {
 		b[0] = (1 << 5) // opcode 1 in bits [7:5]
 		for i := 0; i < 9; i++ {
@@ -373,6 +364,15 @@ func synthACCHBurst(t *testing.T, bodyBits []uint8, typ ACCHType) [BurstDibits]p
 	if len(bodyBits) != spec.dataBits {
 		t.Fatalf("synthACCHBurst: bodyBits len=%d, want %d", len(bodyBits), spec.dataBits)
 	}
+	// FACCH/SACCH carry their CRC-12 after the MAC PDU (op25 handle_acch_frame).
+	if !spec.crc16 {
+		crc := crc12(bodyBits)
+		withCRC := append(append([]uint8(nil), bodyBits...), make([]uint8, 12)...)
+		for i := 0; i < 12; i++ {
+			withCRC[spec.dataBits+i] = uint8((crc >> uint(11-i)) & 1)
+		}
+		bodyBits = withCRC
+	}
 
 	// data bits -> hexbits at HB[rsStart..]; shortened leading info HB[0..
 	// rsStart-1] stays zero (op25 erasure positions).
@@ -429,37 +429,11 @@ func synthACCHBurst(t *testing.T, bodyBits []uint8, typ ACCHType) [BurstDibits]p
 	return burst
 }
 
-// macPDUForTest builds a CRC-valid olen-byte MAC PDU. fill populates the byte
-// buffer with the desired body; macPDUForTest then computes the CRC-12 over
-// the leading (dataBits-12) bits and stamps the 12-bit CRC into the trailing
-// bit positions, so decodeACCHBytes's crc12OK passes and the round trip is
-// byte-exact. (dataBits-12 is not byte-aligned, so the CRC straddles the last
-// two PDU bytes.)
+// macPDUForTest builds an olen-byte MAC PDU; fill populates the bytes. The
+// CRC-12 is not part of the PDU: synthACCHBurst appends it after the PDU bits,
+// as on air, so every PDU byte round-trips verbatim.
 func macPDUForTest(typ ACCHType, fill func([]byte)) []byte {
-	spec := acchSpecFor(typ)
-	olen := spec.dataBits / 8
-	buf := make([]byte, olen)
+	buf := make([]byte, acchSpecFor(typ).dataBits/8)
 	fill(buf)
-
-	// Expand to dataBits bits, MSB-first.
-	bits := make([]uint8, spec.dataBits)
-	for i := 0; i < olen; i++ {
-		for k := 0; k < 8; k++ {
-			bits[i*8+k] = (buf[i] >> uint(7-k)) & 1
-		}
-	}
-	// CRC-12 over the leading dataBits-12 bits; stamp into the trailing 12.
-	crc := crc12(bits[:spec.dataBits-12])
-	for i := 0; i < 12; i++ {
-		bits[spec.dataBits-12+i] = uint8((crc >> uint(11-i)) & 1)
-	}
-	// Repack to bytes.
-	for i := 0; i < olen; i++ {
-		var b byte
-		for k := 0; k < 8; k++ {
-			b = (b << 1) | bits[i*8+k]
-		}
-		buf[i] = b
-	}
 	return buf
 }
